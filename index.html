@@ -1,0 +1,219 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Crypto Dashboard — Charts + Filterable News with Sentiment</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <style>
+    body{font-family:Arial,Helvetica,sans-serif;margin:0;background:#f4f6f8;color:#111}
+    .app{max-width:1200px;margin:20px auto;padding:10px}
+    header{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px}
+    header input,header select,header button{padding:8px 12px;font-size:14px;border-radius:6px}
+    header input,header select{border:1px solid #bbb}
+    header button{border:none;background:#007bff;color:white;cursor:pointer}
+    .layout{display:grid;grid-template-columns:300px 1fr;gap:16px;margin-top:16px}
+    .panel{background:white;border-radius:8px;padding:12px;box-shadow:0 2px 8px rgba(0,0,0,0.1)}
+    #coinList .coin{display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid #eee;cursor:pointer}
+    #coinList .coin:last-child{border-bottom:none}
+    .ticker{font-weight:bold}
+    .pct{padding:4px 6px;border-radius:4px;font-size:13px}
+    .up{background:rgba(34,197,94,0.2);color:#22c55e}
+    .down{background:rgba(239,68,68,0.2);color:#ef4444}
+    .trend{margin-left:6px;font-size:11px;background:#fff8e6;padding:2px 5px;border-radius:4px}
+    canvas{background:#fafafa;border:1px solid #ddd;border-radius:6px}
+    .news-panel{margin-top:16px}
+    .news-filters{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px}
+    .news-filters button{padding:6px 10px;border:1px solid #ccc;border-radius:6px;background:#f9fafb;cursor:pointer;font-size:13px}
+    .news-filters button.active{background:#007bff;color:#fff;border-color:#007bff}
+    .news-item{margin-bottom:12px;padding-bottom:8px;border-bottom:1px solid #eee}
+    .news-item a{text-decoration:none;color:#007bff;font-weight:bold}
+    .news-item a:hover{text-decoration:underline}
+    .news-time{font-size:12px;color:#666;margin-top:2px}
+    .sentiment{display:inline-block;padding:2px 6px;border-radius:4px;font-size:11px;margin-right:6px}
+    .sentiment.positive{background:rgba(34,197,94,0.2);color:#22c55e}
+    .sentiment.negative{background:rgba(239,68,68,0.2);color:#ef4444}
+    .sentiment.neutral{background:rgba(156,163,175,0.2);color:#6b7280}
+    .sentiment.important{background:rgba(250,204,21,0.2);color:#ca8a04}
+    @media(max-width:900px){.layout{grid-template-columns:1fr}}
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header>
+      <div><h2>Crypto Dashboard — Market + News</h2></div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;">
+        <input id="search" placeholder="Symbol e.g. BTCUSDT">
+        <select id="tf">
+          <option value="1m">1m</option>
+          <option value="3m">3m</option>
+          <option value="15m">15m</option>
+          <option value="1h" selected>1h</option>
+          <option value="4h">4h</option>
+          <option value="1D">24h</option>
+        </select>
+        <button id="go">Go</button>
+      </div>
+    </header>
+
+    <div class="layout">
+      <aside class="panel">
+        <h3>Trending Coins</h3>
+        <div id="coinList"></div>
+
+        <div class="news-panel">
+          <h4>📰 Latest Crypto News</h4>
+          <div class="news-filters">
+            <button data-filter="all" class="active">All</button>
+            <button data-filter="important">Important</button>
+            <button data-filter="positive">Positive</button>
+            <button data-filter="negative">Negative</button>
+            <button data-filter="neutral">Neutral</button>
+          </div>
+          <div id="newsList">Loading news...</div>
+        </div>
+      </aside>
+
+      <main class="panel">
+        <h3 id="title">BTCUSDT (1h)</h3>
+        <canvas id="priceChart" height="300"></canvas>
+        <canvas id="macdChart" height="120" style="margin-top:16px;"></canvas>
+        <canvas id="rsiChart" height="100" style="margin-top:16px;"></canvas>
+      </main>
+    </div>
+  </div>
+
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chartjs-chart-financial"></script>
+  <script>
+    const COINS=["BTCUSDT","ETHUSDT","SOLUSDT","BNBUSDT"];
+    const TIMEFRAMES={"1m":60,"3m":180,"15m":900,"1h":3600,"4h":14400,"1D":86400};
+    const NEWS_API_URL="https://cryptopanic.com/api/v1/posts/";
+    const NEWS_API_KEY="YOUR_CRYPTOPANIC_API_KEY"; // replace with your API key
+
+    let currentSymbol="BTCUSDT",currentTF="1h",priceChart,macdChart,rsiChart,currentFilter="all";
+
+    // === Chart creation ===
+    function createCharts(){
+      const pCtx=document.getElementById("priceChart").getContext("2d");
+      const mCtx=document.getElementById("macdChart").getContext("2d");
+      const rCtx=document.getElementById("rsiChart").getContext("2d");
+      priceChart=new Chart(pCtx,{type:"candlestick",data:{datasets:[{label:"Candles",data:[]},{label:"MA",type:"line",data:[],borderColor:"#007bff",borderWidth:1.5,pointRadius:0}]},options:{plugins:{legend:{display:true}},scales:{x:{display:false},y:{display:true}}}});
+      macdChart=new Chart(mCtx,{type:"bar",data:{labels:[],datasets:[{label:"MACD Histogram",data:[],backgroundColor:"#007bff"},{label:"Signal",type:"line",data:[],borderColor:"#e02424",borderWidth:1.2,pointRadius:0}]},options:{plugins:{legend:{display:true}},scales:{x:{display:false},y:{display:true}}}});
+      rsiChart=new Chart(rCtx,{type:"line",data:{labels:[],datasets:[{label:"RSI",data:[],borderColor:"#10b981",borderWidth:1.2,pointRadius:0}]},options:{plugins:{legend:{display:true}},scales:{y:{min:0,max:100},x:{display:false}}}});
+    }
+
+    // === Technical calculations ===
+    function SMA(data,period){const out=[];for(let i=period-1;i<data.length;i++){let s=0;for(let j=i-period+1;j<=i;j++)s+=data[j].close;out.push({x:data[i].x,y:s/period});}return out;}
+    function calcMACD(data,short=12,long=26,signal=9){function ema(a,p){const k=2/(p+1);const r=[a[0].close];for(let i=1;i<a.length;i++)r.push(a[i].close*k+r[i-1]*(1-k));return r;}const emaS=ema(data,short);const emaL=ema(data,long);const macd=emaS.map((v,i)=>v-(emaL[i]||v));const signalLine=ema(macd.map(m=>({close:m})),signal);const hist=macd.map((v,i)=>v-(signalLine[i]||0));return data.map((d,i)=>({x:d.x,macd:macd[i],signal:signalLine[i]||0,hist:hist[i]}));}
+    function calcRSI(data,p=14){const out=[];for(let i=p;i<data.length;i++){let g=0,l=0;for(let j=i-p+1;j<=i;j++){const diff=data[j].close-data[j-1].close;if(diff>0)g+=diff;else l-=diff;}const rs=g/(l||1);out.push({x:data[i].x,y:100-(100/(1+rs))});}return out;}
+
+    // === Load price data ===
+    async function loadHistorical(symbol,tf){
+      const gran=TIMEFRAMES[tf];
+      const url=`https://api.bitget.com/api/v2/spot/market/candles?symbol=${symbol}&granularity=${gran}&limit=100`;
+      const res=await fetch(url).then(r=>r.json()).catch(()=>null);
+      const raw=res&&res.data?res.data.reverse():[];
+      const candles=raw.map(d=>({x:new Date(parseInt(d[0])),o:+d[1],h:+d[2],l:+d[3],c:+d[4],close:+d[4]}));
+      const ma=SMA(candles,10),macd=calcMACD(candles),rsi=calcRSI(candles);
+      priceChart.data.datasets[0].data=candles;priceChart.data.datasets[1].data=ma;priceChart.update();
+      macdChart.data.labels=macd.map(d=>d.x);macdChart.data.datasets[0].data=macd.map(d=>d.hist);macdChart.data.datasets[1].data=macd.map(d=>d.signal);macdChart.update();
+      rsiChart.data.labels=rsi.map(d=>d.x);rsiChart.data.datasets[0].data=rsi.map(d=>d.y);rsiChart.update();
+    }
+
+    // === Trending coins ===
+    async function fetchTrending(){
+      const out=[];
+      for(const sym of COINS){
+        const url=`https://api.bitget.com/api/v2/spot/market/candles?symbol=${sym}&granularity=3600&limit=4`;
+        const res=await fetch(url).then(r=>r.json()).catch(()=>null);
+        const data=res&&res.data?res.data:[];
+        if(data.length>=2){
+          const first=+data[data.length-1][4],last=+data[0][4],ch=((last-first)/first)*100;
+          out.push({symbol:sym,price:last,change:ch});
+        }
+      }
+      out.sort((a,b)=>Math.abs(b.change)-Math.abs(a.change));
+      const list=document.getElementById("coinList");list.innerHTML="";
+      out.forEach(c=>{
+        const div=document.createElement("div");div.className="coin";
+        div.innerHTML=`<div><div class="ticker">${c.symbol}</div><small>$${c.price.toFixed(2)}</small></div>
+        <div><span class="pct ${c.change>=0?'up':'down'}">${c.change.toFixed(2)}%</span>
+        ${Math.abs(c.change)>1.5?'<span class="trend">Trending</span>':''}</div>`;
+        div.onclick=()=>switchSymbol(c.symbol);
+        list.appendChild(div);
+      });
+    }
+
+    // === Crypto News ===
+    async function fetchNews(filter="all"){
+      const list=document.getElementById("newsList");
+      list.innerHTML="Loading...";
+      try{
+        let filterParam="";
+        if(filter!=="all") filterParam=`&filter=${filter}`;
+        const url=`${NEWS_API_URL}?auth_token=${NEWS_API_KEY}${filterParam}`;
+        const res=await fetch(url);
+        const data=await res.json();
+        renderNews(data.results||[]);
+      }catch(err){
+        list.innerText="Failed to load news.";
+        console.error("News fetch error:",err);
+      }
+    }
+
+    function renderNews(articles){
+      const list=document.getElementById("newsList");
+      list.innerHTML="";
+      if(!articles.length){list.innerHTML="No recent news found.";return;}
+      for(const a of articles){
+        const d=document.createElement("div");
+        d.className="news-item";
+        const title=a.title||"Untitled";
+        const url=a.url||"#";
+        const time=a.published_at||a.created_at;
+        const sentiment=(a.votes && Object.keys(a.votes).length)?getSentiment(a):"neutral";
+        const important=a.important?"important":null;
+        d.innerHTML=`<span class="sentiment ${important?important:sentiment}">${important?"⭐ Important":sentimentEmoji(sentiment)}</span>
+                     <a href="${url}" target="_blank">${title}</a>
+                     <div class="news-time">${new Date(time).toLocaleString()}</div>`;
+        list.appendChild(d);
+      }
+    }
+
+    function getSentiment(a){
+      const {positive=0,negative=0,important=0,liked=0,disliked=0}=a.votes||{};
+      if(important>0)return"important";
+      if(positive>negative)return"positive";
+      if(negative>positive)return"negative";
+      return"neutral";
+    }
+    function sentimentEmoji(s){
+      return s==="positive"?"🟢 Positive":s==="negative"?"🔴 Negative":"⚪ Neutral";
+    }
+
+    // === UI logic ===
+    const title=document.getElementById("title");
+    function switchSymbol(sym){currentSymbol=sym;title.textContent=`${sym} (${currentTF})`;loadHistorical(sym,currentTF);}
+    document.getElementById("go").onclick=()=>{const v=document.getElementById("search").value.trim().toUpperCase();if(v)switchSymbol(v);};
+    document.getElementById("tf").onchange=()=>{currentTF=document.getElementById("tf").value;title.textContent=`${currentSymbol} (${currentTF})`;loadHistorical(currentSymbol,currentTF);};
+
+    // News filter buttons
+    document.querySelectorAll(".news-filters button").forEach(btn=>{
+      btn.onclick=()=>{
+        document.querySelectorAll(".news-filters button").forEach(b=>b.classList.remove("active"));
+        btn.classList.add("active");
+        currentFilter=btn.dataset.filter;
+        fetchNews(currentFilter);
+      };
+    });
+
+    // === Init ===
+    createCharts();
+    fetchTrending();
+    loadHistorical("BTCUSDT","1h");
+    fetchNews("all");
+    setInterval(fetchTrending,60000);
+    setInterval(()=>fetchNews(currentFilter),2*60*1000);
+  </script>
+</body>
+</html>
